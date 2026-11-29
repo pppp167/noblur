@@ -96,6 +96,7 @@
       -webkit-backdrop-filter: none;
     }
 
+    /* ===== ปรับ顶部ของโหมดเพิ่มไปหน้าจอโฮมให้คำนวณตามแต่ละรุ่น ===== */
     html.is-home-screen-app header {
       padding-top: var(--home-top-pad, max(calc(env(safe-area-inset-top) + 12px), clamp(64px, 11vh, 88px)));
     }
@@ -302,6 +303,7 @@
     .dot-indicator { width: 8px; height: 8px; border-radius: 50%; background-color: #d1d5db; transition: all 0.3s ease; }
     .dot-indicator.active { width: 24px; border-radius: 4px; background-color: #303790; }
 
+    /* ===== ปรับให้ช่องประกาศชิดกันและขยับขึ้น ===== */
     .announcement-vertical-list {
       display: flex;
       flex-direction: column;
@@ -499,6 +501,7 @@
       left: 0;
       display: flex; justify-content: center; align-items: center;
       container-type: size;
+      overflow: visible;
     }
 
     .expand-card-inner {
@@ -514,6 +517,7 @@
       transform: rotate(90deg);
       transform-style: preserve-3d;
       cursor: pointer; perspective: 1000px;
+      will-change: transform;
     }
     .expand-card-inner.is-flipped { transform: rotate(90deg) rotateY(180deg); }
 
@@ -528,6 +532,11 @@
 
     .expand-card-image { width: 100%; height: 100%; object-fit: cover; display: block; }
 
+    /* Pinch-to-zoom styles for expanded card */
+    .expand-card-inner.is-zooming { transition: none !important; }
+    .expand-card-inner.is-zoomed { cursor: grab; }
+    .expand-card-inner.is-zoomed:active { cursor: grabbing; }
+
     .reset-btn {
       position: absolute; bottom: 15px; right: 15px;
       width: 24px; height: 24px;
@@ -539,16 +548,6 @@
     .reset-btn:hover, .reset-btn:active { opacity: 1; background: rgba(255, 0, 0, 0.8); border-color: red; }
 
     .solid-box-icon { stroke: none !important; }
-
-    /* ===== ไม่ให้ privacy blur มีผลกับ modal ขยายบัตร ===== */
-    #expandModal.is-privacy-blurred,
-    #expandModal .expand-header,
-    #expandModal .expand-card-container {
-      filter: none !important;
-      -webkit-filter: none !important;
-      backdrop-filter: none !important;
-      -webkit-backdrop-filter: none !important;
-    }
   </style>
 </head>
 <body>
@@ -842,8 +841,8 @@
       </div>
     </div>
 
-    <div class="expand-card-container">
-      <div class="expand-card-inner" id="expandedCard" onclick="flipExpandedCard()">
+    <div class="expand-card-container" id="expandCardContainer">
+      <div class="expand-card-inner" id="expandedCard">
         <div class="expand-card-front">
           <img src="" alt="Expanded Front" class="expand-card-image" id="expandedFrontImg">
         </div>
@@ -866,6 +865,7 @@
       const showPrivacyScreen = () => {
         root.classList.add('is-privacy-active');
         if (app) app.classList.add('is-privacy-blurred');
+        if (expandedCardModal) expandedCardModal.classList.add('is-privacy-blurred');
         screen.classList.add('is-visible');
       };
       const hidePrivacyScreen = () => {
@@ -922,6 +922,7 @@
       else window.addEventListener('load', clearOnInitialForeground, { once: true });
     })();
 
+    /* ===== ปรับสัดส่วนโหมดเพิ่มไปหน้าจอโฮมตามแต่ละรุ่นมือถือ ===== */
     (function calibrateHomeScreenLayout() {
       const root = document.documentElement;
       if (!root.classList.contains('is-home-screen-app')) return;
@@ -1220,21 +1221,250 @@
       const backSrc = document.getElementById('idBackImg').src;
       document.getElementById('expandedFrontImg').src = frontSrc || backSrc;
       document.getElementById('expandedBackImg').src = backSrc || frontSrc;
-
-      const modal = document.getElementById('expandModal');
-      modal.classList.remove('is-privacy-blurred');
-      modal.style.display = 'flex';
-      document.getElementById('expandedCard').classList.remove('is-flipped');
+      document.getElementById('expandModal').style.display = 'flex';
+      const expandedCard = document.getElementById('expandedCard');
+      expandedCard.classList.remove('is-flipped');
+      // Reset any zoom/pan
+      resetExpandedCardTransform();
     }
 
     function closeExpandCard() {
-      const modal = document.getElementById('expandModal');
-      modal.style.display = 'none';
-      modal.classList.remove('is-privacy-blurred');
+      document.getElementById('expandModal').style.display = 'none';
+      resetExpandedCardTransform();
     }
 
     function flipExpandedCard() {
+      if (isZoomedOrPanned()) return; // prevent flip while zoomed
       document.getElementById('expandedCard').classList.toggle('is-flipped');
+    }
+
+    /* ===== Pinch-to-zoom for expanded ID card ===== */
+    (function setupPinchZoom() {
+      const container = document.getElementById('expandCardContainer');
+      const card = document.getElementById('expandedCard');
+      if (!container || !card) return;
+
+      let scale = 1;
+      let translateX = 0;
+      let translateY = 0;
+      let initialDistance = 0;
+      let initialScale = 1;
+      let initialTranslateX = 0;
+      let initialTranslateY = 0;
+      let lastTouchX = 0;
+      let lastTouchY = 0;
+      let isPinching = false;
+      let isPanning = false;
+      let lastTapTime = 0;
+
+      const MIN_SCALE = 1;
+      const MAX_SCALE = 5;
+
+      function getDistance(touches) {
+        const dx = touches[0].clientX - touches[1].clientX;
+        const dy = touches[0].clientY - touches[1].clientY;
+        return Math.hypot(dx, dy);
+      }
+
+      function getMidpoint(touches) {
+        return {
+          x: (touches[0].clientX + touches[1].clientX) / 2,
+          y: (touches[0].clientY + touches[1].clientY) / 2
+        };
+      }
+
+      function isZoomedOrPanned() {
+        return scale > 1.01 || Math.abs(translateX) > 1 || Math.abs(translateY) > 1;
+      }
+
+      function applyTransform(animate) {
+        if (animate) {
+          card.style.transition = 'transform 0.3s cubic-bezier(0.4, 0, 0.2, 1)';
+        } else {
+          card.style.transition = 'none';
+        }
+        // The card already has rotate(90deg) in its base transform.
+        // We need to compose: rotate(90deg) then scale and translate in screen space.
+        // To avoid interfering with flip, we append scale/translate.
+        // Since transform order matters, the base is rotate(90deg). We'll append
+        // translate and scale after rotation. But translation direction needs
+        // to be in screen space. Simple approach: wrap with translate then scale
+        // relative to the rotated coordinate system? Actually we want screen-space
+        // pan and zoom. Using CSS transform with translate(-50%,-50%) trick is
+        // complex here because of rotate. Instead, we can apply transform to a
+        // wrapper around the card? But we already have the card. Let's use
+        // matrix combination: the base transform is rotate(90deg). We apply
+        // translate then scale in the rotated frame; but since it's rotated,
+        // screen-space pan would be rotated. To keep it intuitive, we can
+        // offset translation by swapping x/y in rotated frame.
+        // Alternative: apply zoom/pan on a parent element that doesn't rotate.
+        // But we don't have one. Let's restructure: use a wrapper for the
+        // expanded card container. Actually the container is already flexible.
+        // We'll apply the zoom/pan to the card itself, but we must account for
+        // the rotation. The rotation is 90deg clockwise. So a screen-space
+        // translation (dx, dy) corresponds to (-dy, dx) in the rotated element's
+        // local space. Similarly scale is uniform.
+        // So transform = rotate(90deg) translate(-dy, dx) scale(s) ?
+        // Let's just apply: rotate(90deg) translate(-ty, tx) scale(s) where tx,ty
+        // are desired screen-space translation. But translation is applied after
+        // rotation in CSS transform list (right-to-left). Actually transform list
+        // is applied from right to left. So if we write rotate(90deg) translate(a,b)
+        // the translate is applied first (in local coords before rotation), then
+        // rotation. That means translate is in the original unrotated space.
+        // To achieve screen-space translation after rotation, we should put
+        // translate after rotate in the list: translate(tx, ty) rotate(90deg).
+        // But then the translation is applied in the parent's coordinate system,
+        // which is screen space (since parent is not rotated). That's what we want.
+        // However, the card is centered via flex; translation from center.
+        // So transform = translate(tx, ty) rotate(90deg) scale(s) flip?
+        // The flip is rotateY(180deg) which is separate and toggled via class.
+        // We should combine: if flipped, rotate(90deg) rotateY(180deg).
+        // Let's construct the full transform string dynamically.
+
+        const isFlipped = card.classList.contains('is-flipped');
+        const baseRotate = isFlipped ? 'rotate(90deg) rotateY(180deg)' : 'rotate(90deg)';
+        // Build: translate(screenX, screenY) rotate(...) scale(s)
+        // But note: the card has transform-origin center (default). Translation
+        // moves the center. This will work.
+        card.style.transform = `translate(${translateX}px, ${translateY}px) ${baseRotate} scale(${scale})`;
+      }
+
+      function resetState(animate) {
+        scale = 1;
+        translateX = 0;
+        translateY = 0;
+        isPinching = false;
+        isPanning = false;
+        card.classList.remove('is-zooming', 'is-zoomed');
+        applyTransform(animate);
+      }
+
+      function clampTranslation() {
+        // Limit panning so the card doesn't go too far off-screen
+        const maxTranslate = Math.max(0, (scale - 1) * 300);
+        translateX = Math.max(-maxTranslate, Math.min(maxTranslate, translateX));
+        translateY = Math.max(-maxTranslate, Math.min(maxTranslate, translateY));
+      }
+
+      container.addEventListener('touchstart', (e) => {
+        if (document.getElementById('expandModal').style.display !== 'flex') return;
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          isPinching = true;
+          isPanning = false;
+          card.classList.add('is-zooming');
+          initialDistance = getDistance(e.touches);
+          initialScale = scale;
+          const mid = getMidpoint(e.touches);
+          initialTranslateX = translateX;
+          initialTranslateY = translateY;
+          // We'll adjust translation to zoom around midpoint.
+          // For simplicity, we just scale from center; advanced point-zoom is
+          // complex with rotation. We'll do center-based zoom.
+        } else if (e.touches.length === 1 && scale > 1.01) {
+          isPanning = true;
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+          card.classList.add('is-zooming');
+        }
+      }, { passive: false });
+
+      container.addEventListener('touchmove', (e) => {
+        if (document.getElementById('expandModal').style.display !== 'flex') return;
+
+        if (isPinching && e.touches.length === 2) {
+          e.preventDefault();
+          const newDist = getDistance(e.touches);
+          const ratio = newDist / initialDistance;
+          let newScale = initialScale * ratio;
+          newScale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, newScale));
+          scale = newScale;
+
+          // Zoom around midpoint (center-based)
+          // We can adjust translation based on midpoint movement, but keep simple.
+          // If scale < 1.05, reset translation.
+          if (scale <= 1.05) {
+            translateX = 0;
+            translateY = 0;
+            if (scale <= 1) scale = 1;
+          } else {
+            clampTranslation();
+          }
+
+          applyTransform(false);
+        } else if (isPanning && e.touches.length === 1) {
+          e.preventDefault();
+          const dx = e.touches[0].clientX - lastTouchX;
+          const dy = e.touches[0].clientY - lastTouchY;
+          lastTouchX = e.touches[0].clientX;
+          lastTouchY = e.touches[0].clientY;
+          translateX += dx;
+          translateY += dy;
+          clampTranslation();
+          applyTransform(false);
+        }
+      }, { passive: false });
+
+      container.addEventListener('touchend', (e) => {
+        if (document.getElementById('expandModal').style.display !== 'flex') return;
+
+        if (isPinching) {
+          isPinching = false;
+          if (scale < 1.05) {
+            resetState(true);
+          } else {
+            card.classList.remove('is-zooming');
+            card.classList.add('is-zoomed');
+            applyTransform(true);
+          }
+        } else if (isPanning) {
+          isPanning = false;
+          if (scale <= 1.05) {
+            resetState(true);
+          } else {
+            card.classList.remove('is-zooming');
+            card.classList.add('is-zoomed');
+            // No transition needed for pan end, but keep.
+            applyTransform(false);
+          }
+        } else if (e.touches.length === 0 && e.changedTouches.length === 1) {
+          // Double-tap detection
+          const now = Date.now();
+          if (now - lastTapTime < 300) {
+            // Double tap: toggle zoom
+            if (scale > 1.5) {
+              resetState(true);
+            } else {
+              scale = 2.5;
+              translateX = 0;
+              translateY = 0;
+              card.classList.add('is-zoomed');
+              applyTransform(true);
+            }
+          }
+          lastTapTime = now;
+        }
+      }, { passive: false });
+
+      // Reset on modal close (already in closeExpandCard via resetExpandedCardTransform)
+      // Expose reset function
+      window.resetExpandedCardTransform = function() {
+        resetState(false);
+      };
+
+      // Prevent default browser zoom/scroll inside container
+      container.addEventListener('gesturestart', (e) => e.preventDefault());
+      container.addEventListener('gesturechange', (e) => e.preventDefault());
+      container.addEventListener('gestureend', (e) => e.preventDefault());
+    })();
+
+    // Helper to check if zoomed/panned (used in flipExpandedCard)
+    function isZoomedOrPanned() {
+      const card = document.getElementById('expandedCard');
+      if (!card) return false;
+      // Check if scale/translate applied (we can inspect transform, but simpler)
+      // We'll rely on a flag or just check class
+      return card.classList.contains('is-zoomed');
     }
 
     function handleImageUpload(event, type) {
