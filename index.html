@@ -1316,7 +1316,7 @@
       const header = modal.querySelector('.expand-header');
       function limits() {
         const r = container.getBoundingClientRect();
-        const overshootY = Math.max(100, header ? header.offsetHeight : 0) + 70 + r.height / 8;
+        const overshootY = Math.max(100, header ? header.offsetHeight : 0) + 70 + r.height / 20;
         return {
           x: Math.max(0, (s * card.offsetHeight - r.width) / 2) + OVERSHOOT_X,
           y: Math.max(0, (s * card.offsetWidth - r.height) / 2) + overshootY,
